@@ -1,0 +1,7 @@
+fairness_env/
+__pycache__/
+*.pyc
+dataset/
+log/
+*.egg-info/
+.DS_Store
