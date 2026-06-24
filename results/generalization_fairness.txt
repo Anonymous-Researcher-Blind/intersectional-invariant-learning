@@ -1,4 +1,4 @@
-Cross-domain fairness results — all AI-Face benchmark models
+Distribution-shift fairness results — all AI-Face benchmark models
 Computed on AI-Face demographically annotated subsets
 
 

@@ -1,4 +1,4 @@
-IIL cross-domain generalisation — checkpoint: checkpoints/iil_best_epoch11.pth
+IIL distribution-shift generalisation — checkpoint: checkpoints/iil_best_epoch11.pth
 
 Dataset        AUC     ACC      AP     EER     FPR
 --------------------------------------------------

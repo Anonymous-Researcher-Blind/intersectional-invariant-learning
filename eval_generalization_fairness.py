@@ -1,5 +1,5 @@
 """
-Cross-domain fairness evaluation for all AI-Face benchmark models + IIL.
+Distribution-shift fairness evaluation for all AI-Face benchmark models + IIL.
 
 Metrics per model × dataset (on AI-Face demographically annotated subsets):
   AUC, FPR
@@ -9,8 +9,8 @@ Metrics per model × dataset (on AI-Face demographically annotated subsets):
 ViT-B/16 and UnivFD are excluded: they are not in the DETECTOR registry and
 require separate CLIP/ViT inference pipelines.
 
-Run from ifr/ directory:
-  python eval_crossdomain_fairness.py --gpu 0 --batch_size 16
+Run from the IIL directory:
+  python eval_generalization_fairness.py --gpu 0 --batch_size 16
 """
 
 import sys, os, argparse
@@ -325,10 +325,10 @@ for ds_name in DATASETS:
 MODEL_NAMES = [n for n, _, _ in ALL_MODELS]
 
 out_path = os.path.join(IIL_DIR, 'log', 'ai_face',
-                        'iil_irm0.05_rex3.00', 'crossdomain_fairness_results.txt')
+                        'iil_irm0.05_rex3.00', 'generalization_fairness_results.txt')
 os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
-lines = ['Cross-domain fairness results — all AI-Face benchmark models',
+lines = ['Distribution-shift fairness results — all AI-Face benchmark models',
          'Computed on AI-Face demographically annotated subsets\n']
 
 for ds in DATASETS:

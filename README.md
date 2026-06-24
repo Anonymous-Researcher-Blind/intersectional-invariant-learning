@@ -18,7 +18,7 @@ intersectional groups.
 ├── models.py                   # XceptionDetector (sigmoid output head)
 ├── train_loader.py             # AIFaceDataset loader
 ├── train.py                    # Training script (sweep + full training)
-├── eval_crossdomain_fairness.py# Cross-domain / held-out fairness eval
+├── eval_generalization_fairness.py# Distribution-shift / held-out fairness eval
 ├── requirements.txt
 ├── shell/
 │   ├── run_sweep.sh            # 8×5 hyperparameter sweep
@@ -30,8 +30,8 @@ intersectional groups.
 │   └── gen_umap_attn.py        # Generate UMAP + GradCAM figures
 ├── results/
 │   ├── sweep_summary.csv       # 8×5 sweep fairness scores
-│   ├── crossdomain_fairness.txt# Cross-domain fairness (all 11 models)
-│   ├── crossdomain.txt         # Cross-domain AUC/FPR (IIL only)
+│   ├── generalization_fairness.txt# Distribution-shift fairness (all 11 models)
+│   ├── generalization.txt         # Distribution-shift AUC/FPR (IIL only)
 │   └── training.log            # Full training log (15 epochs)
 └── checkpoints/
     └── iil_best_epoch11.pth    # IIL best checkpoint (epoch 11, 80 MB)
@@ -147,16 +147,16 @@ python train.py \
     --gpu          0
 ```
 
-### 3b. Cross-domain / held-out fairness evaluation
+### 3b. Distribution-shift / held-out fairness evaluation
 
 Evaluates all 11 models (10 benchmarks + IIL) on Celeb-DF, DFD, DFDC, FF++
 demographically annotated subsets (provided in `AI-Face-FairnessBench`).
 
 ```bash
-python eval_crossdomain_fairness.py --gpu 0
+python eval_generalization_fairness.py --gpu 0
 ```
 
-Results are written to `results/crossdomain_fairness.txt`.
+Results are written to `results/generalization_fairness.txt`.
 Pre-computed results are already included in `results/`.
 
 ---
@@ -250,8 +250,8 @@ Pre-generated figures are already included in `figures/`.
 | File | Description |
 |------|-------------|
 | `results/sweep_summary.csv` | 8×5 sweep: all 40 (λ_IRM, λ_REx) combinations with fairness scores |
-| `results/crossdomain_fairness.txt` | Cross-domain fairness for all 11 models across 4 datasets |
-| `results/crossdomain.txt` | Cross-domain AUC/FPR for IIL |
+| `results/generalization_fairness.txt` | Distribution-shift fairness for all 11 models across 4 datasets |
+| `results/generalization.txt` | Distribution-shift AUC/FPR for IIL |
 | `results/training.log` | Full 15-epoch training log (fairness scores per epoch) |
 | `checkpoints/iil_best_epoch11.pth` | Best IIL model (epoch 11, S=7.94) |
 
@@ -274,7 +274,7 @@ from the release attachments on the repository page.
 ## License
 
 Our code (`iil.py`, `models.py`, `train_loader.py`, `train.py`,
-`eval_crossdomain_fairness.py`) is released under the MIT License.
+`eval_generalization_fairness.py`) is released under the MIT License.
 
 The AI-Face dataset and AI-Face-FairnessBench code are subject to their own
 licenses (CC BY-NC-ND 4.0 for the dataset; see the AI-Face-FairnessBench
