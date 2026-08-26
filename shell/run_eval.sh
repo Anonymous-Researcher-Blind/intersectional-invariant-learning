@@ -2,22 +2,19 @@
 
 source fairness_env/bin/activate
 
-# Usage: bash shell/run_eval.sh <prefix> [epoch]
-# Example: bash shell/run_eval.sh ifr_lambda1.0
-# Example: bash shell/run_eval.sh ifr_ft_lambda1.0 5   # eval epoch 5 checkpoint
+# Re-run train.py's own evaluate_fairness() on the full test set for a
+# specific already-saved checkpoint, without touching a live training run.
+#
+# Usage: bash shell/run_eval.sh <checkpoint_path> <epoch_label> [gpu]
+# Example: bash shell/run_eval.sh \
+#              log/ai_face/iil_irm0.07_rex5.00/run_0_checkpoint_epoch13.pth 13
 
-PREFIX=${1:-ifr_lambda1.0}
-EPOCH=${2:-}
+CKPT=${1:?"usage: run_eval.sh <checkpoint_path> <epoch_label> [gpu]"}
+EPOCH_LABEL=${2:?"usage: run_eval.sh <checkpoint_path> <epoch_label> [gpu]"}
+GPU=${3:-0}
 
-EPOCH_ARG=""
-if [ -n "$EPOCH" ]; then
-    EPOCH_ARG="--epoch $EPOCH"
-fi
-
-echo "Running evaluation for: $PREFIX ${EPOCH:+(epoch $EPOCH)}"
-python eval.py \
-    --prefix "$PREFIX" \
-    --model Xception \
-    --batch_size 16 \
-    --gpu 0 \
-    $EPOCH_ARG
+echo "Evaluating checkpoint: $CKPT (label: $EPOCH_LABEL) on GPU $GPU"
+python reeval_epoch.py \
+    --checkpoint "$CKPT" \
+    --epoch_label "$EPOCH_LABEL" \
+    --gpu "$GPU"

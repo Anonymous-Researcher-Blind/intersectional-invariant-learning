@@ -1,15 +1,16 @@
 """
 Pre-compute feature embeddings (UMAP) and GradCAM attention maps.
 
-UMAP: 4 models: EffB4, DAG, PG-FDD, IIL (epoch 11).
-Attention: IIL only, epochs 1 / 5 / 11 — shows how attention evolves during training.
+UMAP: 4 models: EffB4, DAG, PG-FDD, IIL (epoch 13, best checkpoint).
+Attention: all 4 models, one real + one fake image per gender x skin-tone
+group (6 groups), GradCAM backprop from the true-class score for each.
 
 Saves:
   /tmp/umap_data_<model>.npz    — one file per model for UMAP
-  /tmp/fig_attention_raw.png    — attention grid: 6 groups × real+fake, IIL ep1/5/11
+  /tmp/fig_attention_raw.png    — attention grid: 6 groups x real+fake, all 4 models
 
 Usage:
-  cd ifr/notes/figures
+  cd figures
   python gen_umap_attn.py [--gpu 0] [--max_per_cell 400]
 """
 
@@ -88,10 +89,10 @@ IIL_TRANSFORMS = tv_transforms.Compose([
 
 GROUP_NAMES = ['F-Light', 'F-Medium', 'F-Dark', 'M-Light', 'M-Medium', 'M-Dark']
 
-_IIL_CKPT_DIR = os.path.join(IIL_DIR, 'log/ai_face/iil_irm0.05_rex3.00')
+_IIL_CKPT_DIR = os.path.join(IIL_DIR, 'log/ai_face/iil_irm0.07_rex5.00')
 
 MODEL_CFG = {
-    # ── UMAP models (4 baselines + IIL ep11) ──────────────────────────────
+    # ── UMAP models (4 baselines + IIL ep13, new best checkpoint) ─────────
     'efficientnet':     {
         'ckpt':          os.path.join(PRETRAINED, 'efficientnet.pth'),
         'feat_hook_path': 'backbone.last_layer',
@@ -111,26 +112,26 @@ MODEL_CFG = {
         'is_iil':        False,
     },
     'iil':              {
-        'ckpt':          os.path.join(_IIL_CKPT_DIR, 'run_0_checkpoint_epoch11.pth'),
+        'ckpt':          os.path.join(_IIL_CKPT_DIR, 'run_0_checkpoint_epoch13.pth'),
         'feat_hook_path': 'model.last_linear',
         'cam_hook_path':  'model.conv4.pointwise',
         'is_iil':        True,
     },
-    # ── Attention-only: IIL at epochs 1, 5, 11 ────────────────────────────
+    # ── Attention-only: IIL at epochs 1, 7, 13 (early / mid / new best) ───
     'iil_ep1':          {
         'ckpt':          os.path.join(_IIL_CKPT_DIR, 'run_0_checkpoint_epoch1.pth'),
         'feat_hook_path': 'model.last_linear',
         'cam_hook_path':  'model.conv4.pointwise',
         'is_iil':        True,
     },
-    'iil_ep5':          {
-        'ckpt':          os.path.join(_IIL_CKPT_DIR, 'run_0_checkpoint_epoch5.pth'),
+    'iil_ep7':          {
+        'ckpt':          os.path.join(_IIL_CKPT_DIR, 'run_0_checkpoint_epoch7.pth'),
         'feat_hook_path': 'model.last_linear',
         'cam_hook_path':  'model.conv4.pointwise',
         'is_iil':        True,
     },
-    'iil_ep11':         {
-        'ckpt':          os.path.join(_IIL_CKPT_DIR, 'run_0_checkpoint_epoch11.pth'),
+    'iil_ep13':         {
+        'ckpt':          os.path.join(_IIL_CKPT_DIR, 'run_0_checkpoint_epoch13.pth'),
         'feat_hook_path': 'model.last_linear',
         'cam_hook_path':  'model.conv4.pointwise',
         'is_iil':        True,
@@ -139,7 +140,7 @@ MODEL_CFG = {
 DISPLAY_NAMES = {
     'efficientnet': 'EffB4', 'dag_fdd': 'DAG',
     'fair_df_detector': 'PG-FDD', 'iil': 'IIL (ours)',
-    'iil_ep1': 'IIL Ep 1', 'iil_ep5': 'IIL Ep 5', 'iil_ep11': 'IIL Ep 11\n(best)',
+    'iil_ep1': 'IIL Ep 1', 'iil_ep7': 'IIL Ep 7', 'iil_ep13': 'IIL Ep 13\n(best)',
 }
 
 
@@ -301,31 +302,32 @@ class GradCAM:
         self._bh.remove()
 
     def __call__(self, img_t, label=1):
-        """img_t: (1,C,H,W) on DEVICE.  Returns np.ndarray (H,W) in [0,1].
-        label: 0=real, 1=fake — selects the target class score for backprop."""
+        """img_t: (1,C,H,W) on DEVICE.  label: true class (1=fake, 0=real) —
+        GradCAM backprops from the score for the true class, not always the
+        fake-class logit, so real images highlight evidence FOR realness
+        (negative of the fake logit) rather than the (near-zero, uninformative)
+        gradient of a confidently-low fake score.
+        Returns np.ndarray (H,W) in [0,1]."""
         self._act = self._grad = None
         self.model.zero_grad()
         inp = img_t.detach().requires_grad_(True)
 
-        # ── forward: obtain class score ────────────────────────────────────
+        # ── forward: obtain pre-sigmoid "fakeness" logit ───────────────────
         if self.is_iil:
-            # Capture pre-sigmoid logit; negate for real images so gradients
-            # flow toward the real-class decision boundary.
             buf = []
             h = self.model.sigmoid.register_forward_hook(
                 lambda m, i, o: buf.append(i[0]))
             self.model(inp)
             h.remove()
-            score = buf[0].squeeze() if buf else inp.sum() * 0.0
-            if label == 0:
-                score = -score
+            fake_score = buf[0].squeeze() if buf else inp.sum() * 0.0
         else:
             dummy = torch.zeros(inp.shape[0], device=inp.device)
-            fake_prob = self.model(
+            fake_score = self.model(
                 {'image': inp, 'label': dummy}, inference=True)['cls'].squeeze()
-            # Benchmark outputs are post-sigmoid probabilities; use real-class
-            # probability (1 - fake_prob) for real images so gradients are large.
-            score = fake_prob if label == 1 else (1.0 - fake_prob)
+
+        # true-class score: fake-class score as-is, real-class score is its
+        # negation (pushes the gradient toward evidence for "real")
+        score = fake_score if label == 1 else -fake_score
 
         # ── backward ──────────────────────────────────────────────────────
         score.backward()
@@ -399,16 +401,59 @@ def build_attention_grid(csv_path, models_dict, cfgs_dict):
                            cfgs_dict[name]['is_iil'])
              for name, model in models_dict.items()}
 
-    import time as _time
-    _rng_seed = int(_time.time() * 1000) % (2 ** 31)
-    print(f'  Attention sample seed: {_rng_seed}')
-
+    # Groups 2, 5 = Female-Dark / Male-Dark (Skin Tone Group==2, score 7-10);
+    # groups 0, 3 = Female-Light / Male-Light (Skin Tone Group==0, score 1-3).
+    # No race label exists in this benchmark (Skin Tone is a numeric ITA-style
+    # score, not an annotated race), so bias toward the extreme of the score
+    # within each bucket to reduce ambiguous/borderline presentation, and
+    # spread explicitly across the 5 predicted-age buckets (dataset is
+    # dominated ~50% by bucket 2) so the grid doesn't default to one age band.
+    DARK_GROUPS  = {2, 5}
+    LIGHT_GROUPS = {0, 3}
+    # Manual override for the two Dark-skin-tone groups: even at the extreme
+    # of the Skin Tone score (==10, the max), the majority of candidates are
+    # not visibly Black (verified by eye against a 9-image contact sheet per
+    # cell — the score is confounded by photo lighting/exposure, not a clean
+    # race proxy, and this benchmark has no race/ethnicity label at all).
+    # These four rows were hand-picked from the Skin Tone==10 pool as clearly
+    # representative rather than left to chance.
+    MANUAL_OVERRIDE = {
+        (5, 0): '/AI_Face_imagesV2/Real/imdb_wiki/imdb/30/nm0252230_rm2919095808_1977-7-10_2013_face1.jpg',
+        (2, 0): '/AI_Face_imagesV2/Real/imdb_wiki/imdb/18/nm0711118_rm2503574784_1948-6-19_2010_face1.jpg',
+        (5, 1): '/AI_Face_imagesV2/deepfakes/dfd/fake/0_13_26__walking_down_street_outside_angry__CJALTDKT_111.png',
+        (2, 1): '/AI_Face_imagesV2/GANs/ProGAN images/zip060000/060564.png',
+    }
     sample_rows = {}
     for g in range(6):
         for lbl in [0, 1]:
-            sub = df[(df['Intersection'] == g) & (df['Target'] == lbl)]
-            sample_rows[(g, lbl)] = sub.sample(1, random_state=_rng_seed + g * 2 + lbl).iloc[0]
-            print(f'  Group {g} label {lbl}: selected')
+            idx = g * 2 + lbl
+
+            if (g, lbl) in MANUAL_OVERRIDE:
+                match = df[df['Image Path'] == MANUAL_OVERRIDE[(g, lbl)]]
+                sample_rows[(g, lbl)] = match.iloc[0]
+                print(f'  Group {g} label {lbl}: manual override')
+                continue
+
+            age_target = idx % 5
+            base = df[(df['Intersection'] == g) & (df['Target'] == lbl)]
+
+            cand = base[base['Predicted Age'] == age_target]
+            level = 'age+skin-extreme'
+            if g in DARK_GROUPS:
+                strict = cand[cand['Skin Tone'] >= 9]
+            elif g in LIGHT_GROUPS:
+                strict = cand[cand['Skin Tone'] <= 2]
+            else:
+                strict = cand
+            if len(strict) == 0:
+                strict = cand
+                level = 'age-only'
+            if len(strict) == 0:
+                strict = base
+                level = 'group+label-only (fallback)'
+
+            sample_rows[(g, lbl)] = strict.sample(1, random_state=777 + idx).iloc[0]
+            print(f'  Group {g} label {lbl}: selected (age target {age_target}, {level}, n_candidates={len(strict)})')
 
     rows = []
     for g in range(6):
@@ -567,36 +612,33 @@ def save_attention_grid(rows, model_names, out_path, title=None):
 # ─────────────────────────────────────────────────────────────────────────────
 
 if __name__ == '__main__':
-    csv_path        = os.path.join(DATA_DIR, 'Annotations/test_data.csv')
-    umap_model_names = ['efficientnet', 'dag_fdd', 'fair_df_detector', 'iil']
-    attn_model_names = ['efficientnet', 'dag_fdd', 'fair_df_detector', 'iil_ep11']
+    csv_path   = os.path.join(DATA_DIR, 'Annotations/test_data.csv')
+    model_names = ['efficientnet', 'dag_fdd', 'fair_df_detector', 'iil']
+
+    # Load all models
+    models_dict = {}
+    for name in model_names:
+        print(f'\nLoading {DISPLAY_NAMES[name]}…')
+        models_dict[name] = load_model(name, MODEL_CFG[name])
 
     # ── Part 1: Feature extraction for UMAP ──────────────────────────────────
     print('\n=== Extracting features for UMAP ===')
-    for name in umap_model_names:
+    for name in model_names:
         out = f'/tmp/umap_data_{name}.npz'
         if os.path.exists(out):
             print(f'  {DISPLAY_NAMES[name]}: skipping (already exists)')
             continue
-        print(f'\nLoading {DISPLAY_NAMES[name]}…')
-        model = load_model(name, MODEL_CFG[name])
+        print(f'\n  {DISPLAY_NAMES[name]}')
         feats, labels, groups = extract_features(
-            name, model, MODEL_CFG[name], csv_path, args.max_per_cell)
+            name, models_dict[name], MODEL_CFG[name], csv_path, args.max_per_cell)
         np.savez(out, feats=feats, labels=labels, groups=groups)
         print(f'  Saved {out}  shape={feats.shape}')
-        del model
-        torch.cuda.empty_cache()
 
-    # ── Part 2: GradCAM attention maps (IIL only: ep1, ep5, ep11) ────────────
+    # ── Part 2: GradCAM attention maps ───────────────────────────────────────
     print('\n=== Building GradCAM attention maps ===')
-    attn_models = {}
-    for name in attn_model_names:
-        print(f'\nLoading {DISPLAY_NAMES[name]}…')
-        attn_models[name] = load_model(name, MODEL_CFG[name])
-
-    rows = build_attention_grid(csv_path, attn_models, MODEL_CFG)
+    rows = build_attention_grid(csv_path, models_dict, MODEL_CFG)
     save_attention_grid(
-        rows, attn_model_names, '/tmp/fig_attention_raw.png',
+        rows, model_names, '/tmp/fig_attention_raw.png',
         title='GradCAM Attention Maps — Real & Fake per Demographic Group',
     )
     print('Done.')

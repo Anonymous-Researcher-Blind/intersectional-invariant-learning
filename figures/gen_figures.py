@@ -49,16 +49,26 @@ PUBLISHED = {
     'PG-FDD':   {'auc': 99.172, 'fpr': 10.971, 'inter_fmeo':  9.578, 'skin_fmeo':  6.465, 'gen_fmeo': 3.190, 'age_fmeo': 14.804},
 }
 
-# IIL (our method, best epoch-11 checkpoint, full training λ_IRM=0.05 λ_REx=3.0)
-# All values from full acc_fairness() evaluation of epoch-11 checkpoint
-IIL = {'auc': 99.377, 'fpr': 2.527, 'inter_fmeo': 2.247, 'skin_fmeo': 0.828, 'gen_fmeo': 0.629, 'age_fmeo': 1.164}
+# IIL (our method, best epoch-13 checkpoint, full training λ_IRM=0.07 λ_REx=5.0)
+# All values from full acc_fairness() evaluation of epoch-13 checkpoint, matching
+# Table 2 (tab:results) exactly — see full_train_irm0.07_rex5.00.log, Epoch [13/15] Eval.
+# (Superseded 2026-08-19: previously epoch-11/(0.05,3.0) values, stale since the K=6
+# hyperparameter sweep found (0.07,5.0) to be a real improvement — see sec:ablation.)
+IIL = {'auc': 99.420, 'fpr': 2.390, 'inter_fmeo': 1.463, 'skin_fmeo': 0.730, 'gen_fmeo': 0.566, 'age_fmeo': 1.134}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Figure 1: Lambda sweep heatmap (FPR + fairness score)
 # ─────────────────────────────────────────────────────────────────────────────
-df = pd.read_csv(os.path.join(_HERE, '..', 'results', 'sweep_summary.csv'))
-for c in ['fpr', 'inter_fmeo', 'skin_fmeo', 'gen_fmeo', 'age_fmeo', 'find', 'acc']:
+df = pd.read_csv(os.path.join(_HERE, '..', 'log', 'ai_face', 'sweep_v2', 'summary.csv'))
+# sweep_v2's summary.csv has no 'find' column (train.py's own evaluate_fairness()
+# doesn't compute it, unlike the old sweep's eval_benchmarks.py) and stores
+# fpr/acc as raw 0-1 fractions rather than percentages (FMEO/FDP/etc columns are
+# already percent-scale) — rescale so the vmin/vmax=40/100 and >=80/<=60 collapse
+# thresholds below (calibrated for percentage values) still apply correctly.
+for c in ['fpr', 'inter_fmeo', 'skin_fmeo', 'gen_fmeo', 'age_fmeo', 'acc']:
     df[c] = pd.to_numeric(df[c], errors='coerce')
+df['fpr'] *= 100
+df['acc'] *= 100
 
 import re
 df['irm'] = df['model'].apply(lambda x: float(re.search(r'irm([0-9.]+)', x).group(1)))
@@ -77,10 +87,15 @@ def make_grid(col):
 
 fig, axes = plt.subplots(1, 2, figsize=(6.8, 2.8))
 
-# FPR heatmap
+# FPR heatmap — vmin/vmax scaled to the actual data range, not hardcoded.
+# The old K=2 sweep had collapsed cells reaching FPR=100%, so a fixed
+# vmin=40/vmax=100 made sense there; the K=6/20k/8ep sweep has zero
+# collapses (max FPR ~23%), so a fixed 40-100 scale compresses all 40
+# cells into a sliver of the colormap and renders as a single color.
 fpr_grid = make_grid('fpr')
 cmap_fpr = lighten_cmap(plt.cm.RdYlGn_r)
-im1 = axes[0].imshow(fpr_grid, cmap=cmap_fpr, vmin=40, vmax=100, aspect='auto')
+im1 = axes[0].imshow(fpr_grid, cmap=cmap_fpr,
+                      vmin=np.nanmin(fpr_grid), vmax=np.nanmax(fpr_grid), aspect='auto')
 axes[0].set_xticks(range(len(irm_vals)))
 axes[0].set_xticklabels([f'{v:.2f}' for v in irm_vals], rotation=45, ha='right', fontsize=7)
 axes[0].set_yticks(range(len(rex_vals)))
@@ -138,7 +153,10 @@ for _panel_data, _fname in [
         _vmin, _vmax = 50, 200
         _title = 'Fairness score $S$ ↓\n(grey = collapsed)'
     else:
-        _vmin, _vmax = 40, 100
+        # Scaled to actual data range — see the matching note on the
+        # combined-figure FPR heatmap above (im1) for why a fixed 40-100
+        # (calibrated for the old, collapse-prone K=2 sweep) is wrong here.
+        _vmin, _vmax = float(np.nanmin(_panel_data)), float(np.nanmax(_panel_data))
         _title = 'FPR (%) ↓'
     _im = _ax2.imshow(_panel_data, cmap=_cmap2, vmin=_vmin, vmax=_vmax, aspect='auto')
     _ax2.set_xticks(range(len(irm_vals)))
@@ -167,7 +185,7 @@ print('✓ fig_sweep_heatmap')
 # ─────────────────────────────────────────────────────────────────────────────
 import re as re_mod
 
-log_path = os.path.join(_HERE, '..', 'results', 'training.log')
+log_path = os.path.join(_HERE, '..', 'log', 'ai_face', 'iil_irm0.07_rex5.00', 'run_0.log')
 epochs, fprs, aucs, inter_fmeos, skin_fmeos = [], [], [], [], []
 
 with open(log_path) as f:
@@ -182,7 +200,7 @@ with open(log_path) as f:
             inter_fmeos.append(float(m.group(4)))
             skin_fmeos.append(float(m.group(5)))
 
-BEST_EP = 11  # best fairness-score epoch
+BEST_EP = 13  # best fairness-score epoch (S=6.09; see sec:ablation "Checkpoint selection")
 
 # ── colour palette (no duplicates) ───────────────────────────────────────────
 _C_IIL      = '#d62728'   # IIL main line (FPR, inter-FMEO, AUC)

@@ -14,7 +14,7 @@ from sklearn.metrics import (
     accuracy_score, roc_auc_score, average_precision_score, roc_curve
 )
 
-from iil import IFR
+from iil import IFR, mmd_feature_penalty
 from models import XceptionDetector
 from train_loader import AIFaceDataset
 
@@ -96,9 +96,10 @@ def bce_with_label_smoothing(outputs, labels, smoothing=0.1):
 
 def ifr_training(dataset_loader, model, ifr_criterion, logger, penalty_coefficient,
                  data_fitting_loss, lr=1e-5, num_epochs=10,
-                 ablation=False, checkpoint_path=None,
+                 use_fpr_loss=True, use_irm=True, checkpoint_path=None,
                  mid_epoch_save_interval=500, start_epoch=0,
-                 resume_state=None, val_loader=None, early_stop_acc=0.85):
+                 resume_state=None, val_loader=None, early_stop_acc=0.85,
+                 use_feat_invariance=False, lambda_feat_mmd=0.0):
     """
     Algorithm 1 — INV-REG Training (ICCV 2023).
 
@@ -127,8 +128,20 @@ def ifr_training(dataset_loader, model, ifr_criterion, logger, penalty_coefficie
 
     model.train()
     for epoch in range(start_epoch, num_epochs):
-        # Epoch 0: pre-train with classification loss only (Algorithm 1, line 3)
-        use_ifr = (not ablation) and (epoch > 0)
+        # IRM/REx (Step 1 partition learning + Step 2 invariance) still waits for
+        # epoch 0's pretrain warmup regardless of use_irm, matching Algorithm 1's
+        # rationale (partition learning needs a meaningfully-initialized encoder).
+        # The FPR/DP parity loss has no such dependency, so use_fpr_loss applies
+        # from epoch 0 if enabled — this only matters for ablation Variant C
+        # (FPR loss without IRM), which the default (both True) never exercises.
+        epoch_use_irm = use_irm and (epoch > 0)
+        epoch_use_fpr = use_fpr_loss
+        # Gated to epoch>0 like IRM, not epoch 0 like FPR/DP: this term also
+        # backprops into Phi, and matching group means against a still-randomly-
+        # initialized encoder (epoch 0) risks fighting the classification
+        # warmup the same way ungated IRM would. Judgment call, not verified
+        # against a real ablation of this specific choice.
+        epoch_use_feat_mmd = use_feat_invariance and (epoch > 0)
 
         for i, (images, labels, intersections, _ages) in enumerate(dataset_loader):
             images = images.to(device_gpu)
@@ -137,25 +150,34 @@ def ifr_training(dataset_loader, model, ifr_criterion, logger, penalty_coefficie
 
             optimizer.zero_grad()
 
-            outputs = model(images).flatten()
+            if epoch_use_feat_mmd:
+                features, outputs = model(images, return_features=True)
+                outputs = outputs.flatten()
+            else:
+                outputs = model(images).flatten()
 
             loss = data_fitting_loss(outputs, labels)
 
-            if use_ifr:
+            if epoch_use_irm:
                 # Algorithm 1 lines 6-11:
                 #   Step 1 (REx): learn worst-case group partition (detached outputs)
                 #   Step 2 (IRMv1): invariant loss across found partition (live outputs)
                 loss_ifr = ifr_criterion(outputs, labels, intersections)
+                loss += penalty_coefficient * loss_ifr
+            if epoch_use_fpr:
                 loss_dp  = dp(outputs, intersections)
                 loss_fpr = fpr_parity(outputs, labels, intersections)
-                loss += penalty_coefficient * (loss_dp + loss_ifr + loss_fpr)
+                loss += penalty_coefficient * (loss_dp + loss_fpr)
+            if epoch_use_feat_mmd:
+                loss_mmd = mmd_feature_penalty(features, intersections)
+                loss += lambda_feat_mmd * loss_mmd
 
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
 
             if i % 10 == 0:
-                mode = "IFR" if use_ifr else "pre-train"
+                mode = "IFR" if (epoch_use_irm or epoch_use_fpr or epoch_use_feat_mmd) else "pre-train"
                 logger.info(
                     f"Epoch [{epoch}/{num_epochs}] [{mode}] Batch [{i}/{len(dataset_loader)}] "
                     f"Loss: {loss.item():.4f} LR: {scheduler.get_last_lr()[0]:.2e}"
@@ -282,7 +304,31 @@ parser.add_argument('--partition_steps', type=int, default=5,
                     help='Gradient ascent steps for partition learning')
 parser.add_argument('--hyper_pent', type=float, default=1.0,
                     help='Overall fairness penalty coefficient (scales both DP and IFR losses)')
-parser.add_argument('--ablation', type=str, default='False')
+parser.add_argument('--ablation', type=str, default='False',
+                    help='Legacy: True disables all fairness losses (sampler stays on). '
+                         'Prefer --use_sampler/--use_fpr_loss/--use_irm for the Table 3 '
+                         'component-ablation variants (A/B/C/D).')
+parser.add_argument('--use_sampler', type=str, default='True',
+                    help='Balanced (per-intersection-group) train sampler vs. plain shuffle')
+parser.add_argument('--use_fpr_loss', type=str, default='True',
+                    help='FPR/DP parity loss term (loss_fpr + loss_dp)')
+parser.add_argument('--use_irm', type=str, default='True',
+                    help='IRM/REx invariance loss term (loss_ifr); still gated to epoch>0 '
+                         'for the pretrain warmup regardless of this flag')
+parser.add_argument('--fixed_identity_partition', type=str, default='False',
+                    help='Ablation variant E (reviewer iX9n): skip Step 1 (learned '
+                         'worst-case partition) and use the identity group->subset '
+                         'mapping instead, i.e. treat the predefined demographic groups '
+                         'directly as IRM/REx environments. Requires n_partitions==n_groups.')
+parser.add_argument('--use_feat_invariance', type=str, default='False',
+                    help='Experimental: explicit representation-invariance term '
+                         '(linear-kernel MMD between per-group and batch-mean features), '
+                         'gated to epoch>0 like IRM. Not part of the submitted method — '
+                         'validating whether it closes the gap on the group-decodability '
+                         'probe (reviewer iX9n item 9) before considering a full retrain.')
+parser.add_argument('--lambda_feat_mmd', type=float, default=0.0,
+                    help='Weight for the feat-invariance MMD penalty (only used if '
+                         '--use_feat_invariance True); not swept, picked for a cheap first check')
 parser.add_argument('--prefix', type=str, default='exp')
 parser.add_argument('--times', type=int, default=1)
 parser.add_argument('--model', type=str, default='Xception')
@@ -303,6 +349,11 @@ except:
 device_gpu = torch.device('cuda:{}'.format(args.gpu))
 penalty_coefficient = args.hyper_pent
 ablation_bool = args.ablation.lower() == 'true'
+use_sampler_bool  = args.use_sampler.lower() == 'true'
+use_fpr_loss_bool = args.use_fpr_loss.lower() == 'true' and not ablation_bool
+use_irm_bool      = args.use_irm.lower() == 'true' and not ablation_bool
+use_feat_mmd_bool = args.use_feat_invariance.lower() == 'true' and not ablation_bool
+fixed_identity_partition_bool = args.fixed_identity_partition.lower() == 'true'
 
 train_transforms = transforms.Compose([
     transforms.Resize((299, 299)),
@@ -337,13 +388,20 @@ if args.max_val_samples is not None and args.max_val_samples < len(test_set):
     indices = torch.randperm(len(test_set))[:args.max_val_samples]
     test_set = data_utils.Subset(test_set, indices.tolist())
 
-train_sampler = make_balanced_sampler(train_set)
-dataset_loader = data_utils.DataLoader(
-    train_set, batch_size=args.batch_size, sampler=train_sampler,
-    num_workers=4, pin_memory=True
-)
+if use_sampler_bool:
+    train_sampler = make_balanced_sampler(train_set)
+    dataset_loader = data_utils.DataLoader(
+        train_set, batch_size=args.batch_size, sampler=train_sampler,
+        num_workers=24, pin_memory=True, prefetch_factor=4, persistent_workers=True
+    )
+else:
+    dataset_loader = data_utils.DataLoader(
+        train_set, batch_size=args.batch_size, shuffle=True,
+        num_workers=24, pin_memory=True, prefetch_factor=4, persistent_workers=True
+    )
 test_loader = data_utils.DataLoader(
-    test_set, batch_size=args.batch_size, shuffle=False, num_workers=4, pin_memory=True
+    test_set, batch_size=args.batch_size, shuffle=False, num_workers=24,
+    pin_memory=True, prefetch_factor=4, persistent_workers=True
 )
 
 performances = []
@@ -393,15 +451,17 @@ for run_time in range(args.times):
         lambda_rex=args.lambda_rex,
         n_partitions=args.n_partitions,
         partition_steps=args.partition_steps,
+        fixed_identity_partition=fixed_identity_partition_bool,
     )
     data_fitting_loss = bce_with_label_smoothing
 
     ifr_training(
         dataset_loader, model, ifr_criterion, logger, penalty_coefficient,
         data_fitting_loss, lr=args.lr, num_epochs=args.n_epoch,
-        ablation=ablation_bool, checkpoint_path=checkpoint_path,
+        use_fpr_loss=use_fpr_loss_bool, use_irm=use_irm_bool, checkpoint_path=checkpoint_path,
         start_epoch=start_epoch, resume_state=resume_state,
-        val_loader=test_loader, early_stop_acc=args.early_stop_acc
+        val_loader=test_loader, early_stop_acc=args.early_stop_acc,
+        use_feat_invariance=use_feat_mmd_bool, lambda_feat_mmd=args.lambda_feat_mmd
     )
 
     torch.cuda.empty_cache()

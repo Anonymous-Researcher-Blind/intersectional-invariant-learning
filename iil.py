@@ -50,6 +50,41 @@ def irm_loss(outputs_list: list, labels_list: list, lambda_irm: float = 0.05) ->
 
 
 # ---------------------------------------------------------------------------
+# Feature-level (representation) invariance — NOT part of the original
+# Algorithm 1. IRM/REx above only constrain the classifier's conditional
+# RISK to be stable across partitions; they never touch Φ(x) directly, so
+# group identity can still be linearly decodable from the learned features
+# even when IRM/REx succeed. This penalty adds an explicit, cheap
+# representation-invariance term (linear-kernel MMD: match each group's
+# mean feature vector to the batch mean) to test whether that closes the
+# gap, as a validation step before committing to a full retrain.
+# ---------------------------------------------------------------------------
+
+def mmd_feature_penalty(features: torch.Tensor, group_labels: torch.Tensor,
+                         n_groups: int = 6) -> torch.Tensor:
+    """
+    Linear-kernel MMD^2 proxy: mean squared distance between each present
+    group's mean feature vector and the batch's overall mean feature
+    vector. Cheap (no kernel matrix), stable to train (no adversarial
+    min-max), but only matches first moments — a full RBF-kernel MMD or
+    adversarial (gradient-reversal) branch would be a stronger version if
+    this cheap proxy shows the idea has merit.
+    """
+    global_mean = features.mean(dim=0)
+    penalty = features.new_zeros(1)
+    n_present = 0
+    for g in range(n_groups):
+        mask = group_labels == g
+        if mask.sum() > 1:
+            group_mean = features[mask].mean(dim=0)
+            penalty = penalty + ((group_mean - global_mean) ** 2).sum()
+            n_present += 1
+    if n_present == 0:
+        return features.sum() * 0.0
+    return (penalty / n_present).squeeze()
+
+
+# ---------------------------------------------------------------------------
 # IFR module  (Algorithm 1, ICCV 2023)
 # ---------------------------------------------------------------------------
 
@@ -83,6 +118,7 @@ class IFR(nn.Module):
         n_groups: int = 6,
         partition_steps: int = 5,
         partition_lr: float = 0.1,
+        fixed_identity_partition: bool = False,
     ):
         super().__init__()
         self.lambda_irm = lambda_irm
@@ -91,6 +127,18 @@ class IFR(nn.Module):
         self.n_groups = n_groups
         self.partition_steps = partition_steps
         self.partition_lr = partition_lr
+        # Ablation variant E (reviewer iX9n): skip Step 1 (learned worst-case
+        # partition) entirely and use the identity mapping group g -> subset g
+        # instead, i.e. treat the 6 predefined demographic groups directly as
+        # IRM/REx environments. Requires n_partitions == n_groups. Isolates
+        # whether the learned partition-discovery step earns its keep over
+        # just using the fixed groups.
+        self.fixed_identity_partition = fixed_identity_partition
+        if fixed_identity_partition and n_partitions != n_groups:
+            raise ValueError(
+                f"fixed_identity_partition requires n_partitions == n_groups "
+                f"(got n_partitions={n_partitions}, n_groups={n_groups})"
+            )
 
     # ------------------------------------------------------------------
     # Step 1 — Partition Learning  (Algorithm 1, lines 6-7, Eq. 4)
@@ -186,6 +234,12 @@ class IFR(nn.Module):
         One iteration of the Algorithm 1 inner loop:
             Step 1 — learn worst-case partition P*  (detached outputs, REx)
             Step 2 — compute IRMv1 loss under P*    (live outputs → Φ gets gradients)
+
+        If fixed_identity_partition is set (ablation variant E), Step 1 is
+        skipped and P* is fixed to the identity group->subset mapping.
         """
-        group_partition = self.learn_partition(outputs, labels, group_labels)  # Step 1
+        if self.fixed_identity_partition:
+            group_partition = torch.arange(self.n_groups, device=outputs.device)
+        else:
+            group_partition = self.learn_partition(outputs, labels, group_labels)  # Step 1
         return self.compute_irm_loss(outputs, labels, group_labels, group_partition)  # Step 2

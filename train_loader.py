@@ -34,7 +34,7 @@ class AIFaceDataset(Dataset):
         'GANs/taming_transformer_VQGAN': 'GANs/taming_transformer:VQGAN',
     }
 
-    def __getitem__(self, index):
+    def __getitem__(self, index, _depth=0):
         # 1. Correct the path from the CSV to your local file system
         img_relative_path = self.annotations.iloc[index, 0].replace('/AI_Face_imagesV2/', '')
         for csv_prefix, disk_prefix in self.PATH_REMAP.items():
@@ -43,8 +43,17 @@ class AIFaceDataset(Dataset):
                 break
         img_path = os.path.join(self.root_dir, img_relative_path)
 
-        # 2. Load the image
-        image = Image.open(img_path).convert("RGB")
+        # 2. Load the image — some transferred files are unreadable (corrupt,
+        # not just missing); fall back to a different random sample rather
+        # than crashing the whole run on one bad file.
+        try:
+            image = Image.open(img_path).convert("RGB")
+        except Exception as e:
+            if _depth >= 10:
+                raise
+            print(f"[AIFaceDataset] skipping unreadable image {img_path}: {e}")
+            fallback_index = torch.randint(len(self), (1,)).item()
+            return self.__getitem__(fallback_index, _depth=_depth + 1)
 
         # 3. Get labels
         y_label   = torch.tensor(int(self.annotations.loc[index, 'Target']))        # Fake=1, Real=0

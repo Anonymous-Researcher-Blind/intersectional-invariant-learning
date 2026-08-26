@@ -1,9 +1,12 @@
-IIL distribution-shift generalisation — checkpoint: checkpoints/iil_best_epoch11.pth
+IIL distribution-shift generalisation — checkpoint: checkpoints/iil_best_epoch13.pth
 
-Dataset        AUC     ACC      AP     EER     FPR
---------------------------------------------------
-CelebDF     98.79%  98.20%  99.61%   3.11%   7.50%
-DFD         97.11%  94.28%  98.81%   6.27%   8.73%
-DFDC        95.87%  92.05%  95.15%   7.97%   6.23%
-FF++        96.73%  94.50%  98.87%   7.21%  11.35%
---------------------------------------------------
+Dataset        AUC     FPR
+--------------------------
+CelebDF     98.86%   6.57%
+DFD         97.00%   8.57%
+DFDC        95.60%   7.05%
+FF++        96.50%  13.14%
+--------------------------
+
+See generalization_fairness.txt for the full per-dataset fairness
+breakdown (inter/skin/gender FMEO and FEO) across all 11 models.

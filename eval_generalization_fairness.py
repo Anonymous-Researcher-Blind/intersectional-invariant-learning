@@ -32,15 +32,14 @@ from albumentations.pytorch import ToTensorV2
 from torchvision import transforms as tv_transforms
 import loss.bal_loss as _bal_mod
 
-ANNOT_CSV      = os.path.join(os.path.dirname(IIL_DIR), 'mwp', 'dataset',
-                               'Annotations', 'test_deepfakes_real.csv')
+AI_FACE_DATASET_DIR = os.path.join(os.path.dirname(BENCH_DIR), 'dataset')
+ANNOT_CSV      = os.path.join(AI_FACE_DATASET_DIR, 'Annotations', 'test_deepfakes_real.csv')
 IMG_PREFIX_IN  = '/AI_Face_imagesV2/deepfakes/'
-IMG_PREFIX_OUT = os.path.join(os.path.dirname(IIL_DIR), 'mwp', 'dataset', 'deepfakes') + '/'
+IMG_PREFIX_OUT = os.path.join(AI_FACE_DATASET_DIR, 'deepfakes') + '/'
 
 DATASETS   = ['celebdf', 'dfd', 'dfdc', 'ff++']
 PRETRAINED = os.path.join(BENCH_DIR, 'pretrained')
-IIL_CKPT   = os.path.join(IIL_DIR, 'log', 'ai_face',
-                           'iil_irm0.05_rex3.00', 'run_0_checkpoint_epoch11.pth')
+IIL_CKPT   = os.path.join(IIL_DIR, 'checkpoints', 'iil_best_epoch13.pth')
 
 # (display_name, detector_key, ckpt_name, softmax_output)
 # softmax_output=True → out['cls'] is (N,2) logits; take[:,1] for P(fake)
@@ -347,6 +346,6 @@ for ds in DATASETS:
 
 output = '\n'.join(lines)
 print('\n\n' + output)
-with open(out_path, 'w') as f:
+with open(out_path, 'w', encoding='utf-8') as f:
     f.write(output + '\n')
 print(f'\nSaved to {out_path}')
