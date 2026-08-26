@@ -124,10 +124,7 @@ pip install -r requirements.txt
 ```
 
 Tested on Python 3.12, PyTorch 2.1, CUDA 12.1, single NVIDIA A100 (80 GB),
-128 CPU cores. The train/test `DataLoader`s use `num_workers=24`, hardcoded
-in `train.py` (not a CLI flag) — on a machine with far fewer CPU cores this
-will over-subscribe and the DataLoader may become I/O-bound; lower it
-directly in `train.py` if so.
+128 CPU cores.
 
 ---
 
